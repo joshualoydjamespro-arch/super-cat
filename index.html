@@ -3,7 +3,7 @@
 <head>
   <meta charset="UTF-8" />
   <meta name="viewport" content="width=device-width, initial-scale=1, maximum-scale=1, user-scalable=no" />
-  <title>Super Cat v04</title>
+  <title>Super Cat v05</title>
   <style>
     :root {
       --ink: #1b1430;
@@ -133,6 +133,10 @@
     input[type=range] { width: 160px; }
     .hidden { display: none !important; }
     .credit { text-align: center; font-size: 12px; opacity: .7; margin-top: 10px; }
+    button.ui.speed { background: #ffe56a; color: #2a1d10; }
+    .trophy { font-size: 22px; line-height: 1; }
+    .besttime { font-size: 12px; opacity: .9; }
+    .world.speedbox { background: linear-gradient(160deg, #ff9a3c, #ff4fd8 55%, #7cf0ff); }
     button.ui.book { background: #ffe56a; color: #2a1d10; }
     .chapters { display: flex; flex-wrap: wrap; gap: 6px; justify-content: center; margin: 8px 0 12px; }
     .chap {
@@ -167,10 +171,11 @@
         <p class="sub">A web browser platformer created by Joseph</p>
         <div class="row">
           <button class="ui" id="btnPlay">Play</button>
+          <button class="ui speed" id="btnSpeed">Speed Run</button>
           <button class="ui alt" id="btnHow">How to play</button>
           <button class="ui book" id="btnBook">Storybook</button>
         </div>
-        <p class="credit">v04 · 7 worlds · 6 stages each · 4 save files · created by Joseph</p>
+        <p class="credit">v05 · Speed Run · 7 worlds · 6 stages each · 4 save files · created by Joseph</p>
       </div>
     </div>
 
@@ -182,6 +187,7 @@
         <p>Collect fish. Every 50 fish is a 1-up. Regular stages end at the flag. Castle bosses drop a colored gem — touch the gem to finish the world. World 7 ends when you beat Teacup. No gem there.</p>
         <p>You have 3 hearts. Enemies and spikes take one heart. If all three hearts are gone, you lose a life. Falling in a hole costs a whole life right away. A new life always comes back with 3 hearts.</p>
         <p>Press P or ESC to open Joseph's Workshop and mess with the game while you play.</p>
+        <p>Speed Run: beat a world's castle on any save, then race that world again. Full speed, full jump, full gravity. Six stages in a row, one timer. Finish under 2 minutes. Gold is under 1:15. Silver is 1:15 to 1:30. Bronze is 1:30 to 1:45. Gold on all seven worlds unlocks Speedrun World.</p>
         <div class="row"><button class="ui" id="btnHowBack">Back</button></div>
       </div>
     </div>
@@ -218,6 +224,17 @@
         </div>
         <div class="row" style="margin-top:14px">
           <button class="ui ghost" id="btnMapBack">Back</button>
+        </div>
+      </div>
+    </div>
+
+    <div id="speed" class="panel hidden">
+      <div class="card">
+        <h1 style="font-size:30px">Speed Run</h1>
+        <p class="sub" id="speedSub">Race a cleared world. Full speed, full jump, full gravity. Two minutes.</p>
+        <div id="speedGrid" class="worlds"></div>
+        <div class="row" style="margin-top:14px">
+          <button class="ui ghost" id="btnSpeedBack">Back</button>
         </div>
       </div>
     </div>
@@ -265,7 +282,10 @@
     { name: "Royal Castles", skyTop: "#f08a4b", skyBot: "#6b2d6c", ground: "#6d6570", dirt: "#3d3230", accent: "#ffd36a", deco: "flags" }
   ];
 
-  const SAVE_KEY = "superCat_saves_v04";
+  const SAVE_KEY = "superCat_saves_v05";
+  const SPEED_KEY = "superCat_speedrun_v05";
+  const FULL_RUN = { speed: 10, jump: 22, grav: 1.2 };
+  const SPEED_WORLD_RUN = { speed: 11.5, jump: 22, grav: 1.2 };
   const GEM_COLORS = ["#e23d3d", "#ff8a2a", "#ffe14a", "#3dcc5a", "#3d8aff", "#9b5cff"];
   const GEM_NAMES = ["red", "orange", "yellow", "green", "blue", "purple"];
   const emptySlot = () => ({
@@ -294,6 +314,8 @@
   let particles = [];
   let msgCb = null;
   let soundsOn = true;
+  let speedrun = { active: false, world: 0, t0: 0, pauseAt: 0 };
+  let speedRec = loadSpeed();
 
   const player = {
     x: 80, y: 200, vx: 0, vy: 0, w: 42, h: 38,
@@ -302,10 +324,64 @@
     airJumps: 1, jumpHeld: false, jumpBoost: 0
   };
 
+  function loadSpeed() {
+    try {
+      const raw = JSON.parse(localStorage.getItem(SPEED_KEY));
+      if (raw && Array.isArray(raw.worlds) && raw.worlds.length === 7) return raw;
+    } catch (e) {}
+    return { worlds: Array.from({ length: 7 }, () => ({ bestMs: null, rank: 0 })), bonusBest: null };
+  }
+  function persistSpeed() {
+    localStorage.setItem(SPEED_KEY, JSON.stringify(speedRec));
+  }
+  function worldClearedAnywhere(i) {
+    return saves.some(s => s && s.used && (s.unlocked && s.unlocked[i] >= 6));
+  }
+  function rankFor(ms) {
+    const s = ms / 1000;
+    if (s < 75) return 1;
+    if (s < 90) return 2;
+    if (s < 105) return 3;
+    if (s < 120) return 4;
+    return 0;
+  }
+  function rankName(r) {
+    return ["", "Gold", "Silver", "Bronze", "Finished"][r] || "";
+  }
+  function trophyMark(r) {
+    if (r === 1) return "🥇";
+    if (r === 2) return "🥈";
+    if (r === 3) return "🥉";
+    if (r === 4) return "✓";
+    return "—";
+  }
+  function fmtTime(ms) {
+    if (ms == null) return "—";
+    const s = Math.max(0, ms) / 1000;
+    const m = Math.floor(s / 60);
+    const rem = s - m * 60;
+    return m + ":" + rem.toFixed(2).padStart(5, "0");
+  }
+  function allGold() {
+    return speedRec.worlds.every(w => w.rank === 1);
+  }
+  function runStats() {
+    if (!speedrun.active) return workshop;
+    return speedrun.world === 8 ? SPEED_WORLD_RUN : FULL_RUN;
+  }
+  function speedElapsed() {
+    if (!speedrun.active) return 0;
+    const end = speedrun.pauseAt || performance.now();
+    return Math.max(0, end - speedrun.t0);
+  }
   function loadSaves() {
     try {
       const raw = JSON.parse(localStorage.getItem(SAVE_KEY));
       if (Array.isArray(raw) && raw.length === 4) return raw;
+    } catch (e) {}
+    try {
+      const old = JSON.parse(localStorage.getItem("superCat_saves_v04"));
+      if (Array.isArray(old) && old.length === 4) return old;
     } catch (e) {}
     return [emptySlot(), emptySlot(), emptySlot(), emptySlot()];
   }
@@ -324,13 +400,18 @@
   }
 
   function makeLevel(world, stage) {
-    const theme = WORLDS[world - 1];
+    const isBonus = world === 8;
+    const theme = isBonus
+      ? { name: "Speedrun World", skyTop: "#ff8a3d", skyBot: "#7cf0ff", ground: "#ff6fa8", dirt: "#7a3a9b", accent: "#ffe56a", deco: "flags" }
+      : WORLDS[world - 1];
     const rnd = mulberry(world * 7919 + stage * 104729 + 42);
-    const isCastle = stage === 6;
+    const isCastle = !isBonus && stage === 6;
     const isFinal = world === 7 && stage === 6;
-    const hard = world >= 6;
+    const hard = world >= 6 && !isBonus;
     const neon = world === 5;
-    const length = isCastle ? 2000 + world * 40 : 2600 + stage * 160 + world * 120 + (hard ? 400 : 0);
+    const length = isBonus
+      ? 5200 + stage * 280
+      : (isCastle ? 2000 + world * 40 : 2600 + stage * 160 + world * 120 + (hard ? 400 : 0));
     const plats = [];
     const coins = [];
     const foes = [];
@@ -457,7 +538,7 @@
     });
     camX = 0; particles = []; time = 0;
     state = "PLAY";
-    show("title how saves map pause msg book", false);
+    show("title how saves map pause msg book speed", false);
     hud.classList.remove("hidden");
     document.getElementById("touch").classList.remove("hidden");
     beep(520, 0.07);
@@ -509,6 +590,10 @@
     setTimeout(() => {
       save.lives = 5;
       persist();
+      if (speedrun.active) {
+        speedFail("Out of lives!");
+        return;
+      }
       toast("Oh no!", "Super Cat ran out of lives. Back to the world map.", () => {
         show("msg", false); openMap();
       });
@@ -561,6 +646,10 @@
   function beatStage() {
     if (level.complete) return;
     level.complete = true;
+    if (speedrun.active) {
+      speedAdvance();
+      return;
+    }
     save.fishTotal += player.fish;
     save.best = Math.max(save.best, save.fishTotal);
     const w = level.world, s = level.stage;
@@ -588,6 +677,52 @@
       () => { show("msg", false); openMap(); });
   }
 
+  function speedAdvance() {
+    beep(660, 0.08);
+    const lastStage = speedrun.world === 8 ? 3 : 6;
+    if (level.stage < lastStage) {
+      setTimeout(() => startStage(speedrun.world, level.stage + 1), 180);
+      return;
+    }
+    speedFinish();
+  }
+
+  function speedFinish() {
+    const ms = speedElapsed();
+    speedrun.active = false;
+    speedrun.pauseAt = 0;
+    if (speedrun.world === 8) {
+      const better = speedRec.bonusBest == null || ms < speedRec.bonusBest;
+      if (better) speedRec.bonusBest = ms;
+      persistSpeed();
+      toast("Speedrun World clear!",
+        `Time ${fmtTime(ms)}.${better ? " New best!" : " Best stays " + fmtTime(speedRec.bonusBest) + "."}`,
+        () => { show("msg", false); openSpeed(); });
+      return;
+    }
+    const r = rankFor(ms);
+    const rec = speedRec.worlds[speedrun.world - 1];
+    const better = rec.bestMs == null || ms < rec.bestMs;
+    if (better) {
+      rec.bestMs = ms;
+      rec.rank = r;
+      persistSpeed();
+    }
+    const unlockedBonus = allGold();
+    toast(r === 1 ? "GOLD!" : r === 2 ? "SILVER!" : r === 3 ? "BRONZE!" : "Finished!",
+      `World ${speedrun.world} in ${fmtTime(ms)}. Rank ${r || "—"} ${rankName(r)}.${better ? " Best saved." : " Best stays " + fmtTime(rec.bestMs) + "."}${unlockedBonus ? " Speedrun World unlocked!" : ""}`,
+      () => { show("msg", false); openSpeed(); });
+  }
+
+  function speedFail(why) {
+    speedrun.active = false;
+    speedrun.pauseAt = 0;
+    player.dead = true;
+    toast("Speed run over", why + " Two minutes is the limit. Try again!", () => {
+      show("msg", false); openSpeed();
+    });
+  }
+
   function update() {
     if (state !== "PLAY" || !level || player.dead) {
       time++;
@@ -608,13 +743,14 @@
       player.coyote = Math.max(0, player.coyote - 1);
     }
 
-    const spd = workshop.speed;
+    const stats = runStats();
+    const spd = stats.speed;
     if (left) { player.vx = -spd; player.facing = -1; }
     else if (right) { player.vx = spd; player.facing = 1; }
     else player.vx *= 0.72;
 
-    const tapJump = workshop.jump * 0.70;
-    const holdJump = workshop.jump;
+    const tapJump = stats.jump * 0.70;
+    const holdJump = stats.jump;
     if (jumpPress && (player.onGround || player.coyote > 0)) {
       player.vy = -tapJump;
       player.onGround = false;
@@ -638,7 +774,7 @@
       player.jumpBoost = 0;
       if (player.vy < -4) player.vy *= 0.58;
     }
-    player.vy += workshop.grav;
+    player.vy += stats.grav;
     if (player.vy > 16) player.vy = 16;
 
     player.x += player.vx;
@@ -773,7 +909,18 @@
 
     const hp = "♥".repeat(Math.max(0, player.hearts)) + "♡".repeat(Math.max(0, 3 - player.hearts));
     const to1 = 50 - (save.fishToward1Up || 0);
-    hud.innerHTML = `<b>Super Cat</b> · World ${level.world} ${level.theme.name} · Stage ${level.stage}${level.stage === 6 ? " Castle" : ""}<br><span style="color:#ff5b7a;letter-spacing:2px;font-size:20px">${hp}</span> · Lives <b>${player.lives}</b> · Fish <b>${player.fish}</b> · Next 1-up in <b>${to1}</b>`;
+    let speedLine = "";
+    if (speedrun.active) {
+      const ms = speedElapsed();
+      if (speedrun.world !== 8 && ms >= 120000) {
+        speedFail("Time is up!");
+        return;
+      }
+      const limit = speedrun.world === 8 ? "" : " / 2:00";
+      speedLine = `<br><span style="color:#ffe56a">SPEED ${fmtTime(ms)}${limit}</span>`;
+    }
+    const worldLabel = level.world === 8 ? "Speedrun World" : `World ${level.world} ${level.theme.name}`;
+    hud.innerHTML = `<b>Super Cat</b> · ${worldLabel} · Stage ${level.stage}${level.stage === 6 ? " Castle" : ""}<br><span style="color:#ff5b7a;letter-spacing:2px;font-size:20px">${hp}</span> · Lives <b>${player.lives}</b> · Fish <b>${player.fish}</b> · Next 1-up in <b>${to1}</b>${speedLine}`;
   }
 
   function resetPos() {
@@ -1141,7 +1288,7 @@
   }
 
   function openBook() {
-    show("title how saves map pause msg", false);
+    show("title how saves map pause msg book speed", false);
     show("book", true);
     renderBook("intro");
   }
@@ -1182,9 +1329,10 @@
 
   function openMap() {
     state = "MAP";
+    speedrun.active = false;
     hud.classList.add("hidden");
     document.getElementById("touch").classList.add("hidden");
-    show("title how saves pause msg book", false);
+    show("title how saves pause msg book speed", false);
     show("map", true);
     const grid = document.getElementById("worldGrid");
     grid.innerHTML = "";
@@ -1199,6 +1347,47 @@
       el.onclick = () => { if (unlocked) openStages(i + 1); };
       grid.appendChild(el);
     });
+  }
+
+  function openSpeed() {
+    state = "SPEED";
+    speedrun.active = false;
+    speedrun.pauseAt = 0;
+    hud.classList.add("hidden");
+    document.getElementById("touch").classList.add("hidden");
+    show("title how saves map pause msg book", false);
+    show("speed", true);
+    const grid = document.getElementById("speedGrid");
+    grid.innerHTML = "";
+    const cleared = WORLDS.filter((_, i) => worldClearedAnywhere(i)).length;
+    document.getElementById("speedSub").textContent = cleared
+      ? "Race a cleared world. Full speed, full jump, full gravity. Two minutes."
+      : "Beat a castle on any save file first. Then that world opens here.";
+    WORLDS.forEach((w, i) => {
+      const open = worldClearedAnywhere(i);
+      const rec = speedRec.worlds[i];
+      const el = document.createElement("div");
+      el.className = "world" + (open ? "" : " lock");
+      el.style.background = w.skyTop;
+      el.innerHTML = `<b>World ${i + 1}</b><br>${w.name}<br><span class="trophy">${open ? trophyMark(rec.rank) : "🔒"}</span><br><span class="besttime">${open ? (rec.bestMs != null ? fmtTime(rec.bestMs) + " · " + rankName(rec.rank) : "No time yet") : "Castle not beaten"}</span>`;
+      el.onclick = () => { if (open) beginSpeed(i + 1); };
+      grid.appendChild(el);
+    });
+    const bonus = document.createElement("div");
+    const gold = allGold();
+    bonus.className = "world speedbox" + (gold ? "" : " lock");
+    bonus.style.gridColumn = "1 / -1";
+    bonus.innerHTML = gold
+      ? `<b>Speedrun World</b><br>3 long levels · a teensy bit faster<br><span class="trophy">⚡</span><br><span class="besttime">${speedRec.bonusBest != null ? "Best " + fmtTime(speedRec.bonusBest) : "Ready"}</span>`
+      : `<b>Speedrun World</b><br>3 long levels<br><span class="trophy">🔒</span><br><span class="besttime">Gold on all 7 worlds</span>`;
+    bonus.onclick = () => { if (gold) beginSpeed(8); };
+    grid.appendChild(bonus);
+  }
+
+  function beginSpeed(world) {
+    resumeAudio();
+    speedrun = { active: true, world, t0: performance.now(), pauseAt: 0 };
+    startStage(world, 1);
   }
 
   function openStages(world) {
@@ -1223,11 +1412,16 @@
   function openPause() {
     if (state !== "PLAY") return;
     state = "PAUSE";
+    if (speedrun.active && !speedrun.pauseAt) speedrun.pauseAt = performance.now();
     show("pause", true);
     applyWorkshopToUI();
   }
   function closePause() {
     show("pause", false);
+    if (speedrun.active && speedrun.pauseAt) {
+      speedrun.t0 += performance.now() - speedrun.pauseAt;
+      speedrun.pauseAt = 0;
+    }
     if (level) state = "PLAY";
   }
 
@@ -1291,6 +1485,8 @@
     resumeAudio();
     show("title", false); show("saves", true); renderSlots();
   };
+  document.getElementById("btnSpeed").onclick = () => { resumeAudio(); openSpeed(); };
+  document.getElementById("btnSpeedBack").onclick = () => { show("speed", false); show("title", true); };
   document.getElementById("btnHow").onclick = () => { show("title", false); show("how", true); };
   document.getElementById("btnHowBack").onclick = () => { show("how", false); show("title", true); };
   document.getElementById("btnBook").onclick = openBook;
@@ -1300,7 +1496,12 @@
     show("map", false); show("saves", true); renderSlots();
   };
   document.getElementById("btnResume").onclick = closePause;
-  document.getElementById("btnQuit").onclick = () => { closePause(); persist(); openMap(); };
+  document.getElementById("btnQuit").onclick = () => {
+    closePause();
+    if (speedrun.active) { speedrun.active = false; openSpeed(); return; }
+    persist();
+    openMap();
+  };
   document.getElementById("btnMsg").onclick = () => { if (msgCb) msgCb(); };
 
   ["rSpeed", "rJump", "rGrav"].forEach(id => {
